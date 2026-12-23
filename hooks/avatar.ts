@@ -13,7 +13,7 @@ export const ROLES: RoleInfo[] = [
 
 export type Maker = 'fable' | 'opus' | 'sonnet' | 'haiku'
 
-/** The models a person can pick, newest first. Ids are the exact strings Claude Code takes; this list is the API's own (checked 2026-11-03). */
+/** The models a person can pick, newest first. Ids are the exact strings Claude Code takes; this list is the API's own (checked 2026-12-23). */
 export const CATALOG: Record<Maker, { label: string; versions: { id: string; label: string }[] }> = {
   fable: {
     label: 'Fable',
@@ -26,6 +26,7 @@ export const CATALOG: Record<Maker, { label: string; versions: { id: string; lab
   opus: {
     label: 'Opus',
     versions: [
+      { id: 'claude-opus-5-6', label: '5.6' },
       { id: 'claude-opus-5-5', label: '5.5' },
       { id: 'claude-opus-5', label: '5.0' },
     ],
@@ -33,12 +34,16 @@ export const CATALOG: Record<Maker, { label: string; versions: { id: string; lab
   sonnet: {
     label: 'Sonnet',
     versions: [
+      { id: 'claude-sonnet-5-6', label: '5.6' },
       { id: 'claude-sonnet-5-5', label: '5.5' },
       { id: 'claude-sonnet-5', label: '5.0' },
     ],
   },
   haiku: { label: 'Haiku', versions: [{ id: 'claude-haiku-5-5', label: '5.5' }] },
 }
+
+/** What a new agent runs on when nobody picks a model. */
+export const DEFAULT_MODEL = 'claude-sonnet-5-6'
 
 export const MAKERS: Maker[] = ['fable', 'opus', 'sonnet', 'haiku']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const

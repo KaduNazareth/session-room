@@ -170,7 +170,7 @@ test('envio: a sala barra quem esta fora, libera quem esta dentro', async ($, on
   const dentro = await ($ as any).session.send({ to: 'Sessao Alfa', text: 'oi' })
   expect(dentro.isDelivered).toBe(true)
   expect(w.sent.map(s => s.to)).toEqual(['Sessao Alfa'])
-  expect((DB.get('log') as any[]).map(l => l.kind)).toEqual(['blocked', 'out'])
+  expect((DB.get('talk:sid') as any[]).map(l => l.state)).toEqual(['blocked', 'sent'])
 })
 
 test('envio: agente da equipe com nome igual ao de uma sessao nao e tratado como sessao', async ($, on) => {

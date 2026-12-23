@@ -1,7 +1,7 @@
 {
   "name": "session-room",
-  "version": "0.2.3",
-  "description": "Session room: a side pane to see the Claude Code sessions you can reach, choose which ones may message each other, build a team of agents with a hierarchy, send orders to a leader and read the results. Agents get pixel robots by role and model, and can run on an exact model version and effort.",
+  "version": "0.3.0",
+  "description": "Session room: a side pane to see the Claude Code sessions you can reach, read what they say to each other, choose which ones may talk, build a team of agents with a hierarchy, send orders to a leader and read the results. Agents get pixel robots by role and model, and can run on an exact model version and effort.",
   "types": "./types/index.d.ts",
   "author": {
     "name": "Kadu",

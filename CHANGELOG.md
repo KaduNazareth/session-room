@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- New: read the conversations between sessions. The Sessões tab lists them all, including the ones this session is not in, and opens each one with its full messages. It replaces the Atividade list and its 70 character excerpts.
+- New: write to a session from the pane, in an open conversation or with `Conversar` on a session's row. The room applies to it.
+- New: robots redrawn on a finer grid, with one silhouette per role, an outline, a screen face, and eyes that follow the state. Sessions get robots of their own. The animation stops for people who ask for reduced motion.
+- New: Opus 5.6 and Sonnet 5.6. A new agent now starts on Sonnet 5.6.
+- New commands: `/sessoes conversas [Name]` and `/sessoes apagar`.
+- Changed: messages between sessions are now stored whole, up to 1,500 characters, on your machine. Sessions quiet for 7 days are dropped.
+- Fix: a message that went out could be sent twice if saving its log line failed.
+- Fix: the name of a session that writes to this one is read from the message's own envelope, and messages from the team's agents no longer count as another session's.
+- Fix: `/equipe` and `/sessoes` failed where there is no pane to open, as under `claude -p`.
+
 ## 0.2.3
 
 - The rule selector no longer runs past the edge of its card: the options are `Hierarquia` and `Livre`, and the explanation sits on a line below.

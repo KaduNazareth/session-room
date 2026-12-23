@@ -1,12 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionSendInput, SessionSendResult } from 'claude-code'
 
-import type { ChatLine, Draft, Peer, Role, Rule, SessionRef, Team, TeamNode, View } from '../types'
+import type { ChatLine, Draft, Peer, Role, Rule, SessionRef, TalkLine, Team, TeamNode, View } from '../types'
 
-import { CATALOG, EFFORTS, MAKERS, ROLES, avatarOf, familyOf, modelLabel, parseModel, roleOf } from './avatar'
+import { CATALOG, DEFAULT_MODEL, EFFORTS, MAKERS, ROLES, avatarOf, familyOf, modelLabel, parseModel, roleOf } from './avatar'
 import type { Maker } from './avatar'
-import { BIG, GRID_H, GRID_W, SMALL, robotSvg } from './sprites'
+import { BIG, SMALL, robotSvg, sessionSvg, sessionTint, sizeOf } from './sprites'
 import type { RobotState } from './sprites'
+import { TALK_CAP, TALK_PREFIX, clip, mergeLines, openEnvelope, readLines, staleKeys, threadKey, threadsOf } from './talks'
+import type { Thread } from './talks'
 import { MAIN, allowedTargets, buildOrder, buildPrompt, canTalk, descendants, findNode, flatten, removeSubtree, rosterText, treeText, uniqueName } from './team'
 
 const PANE = 'session-room'
@@ -14,9 +16,11 @@ const PANE = 'session-room'
 const PLUGIN = 'session-room'
 const CFG_KEY = 'cfg'
 const LOG_KEY = 'log'
-const LOG_CAP = 40
 const CHAT_CAP = 60
-const SHOWN = 8
+const THREADS_SHOWN = 8
+const LINES_SHOWN = 12
+const PREVIEW_CHARS = 80
+const LINE_CHARS = 320
 const CHAT_SHOWN = 6
 const REPORTS_SHOWN = 3
 const REPORT_CHARS = 200
@@ -25,7 +29,6 @@ const POLL_MS = 4000
 
 /** Shared by every session that has the mod: it is the plugin's one JSON file. */
 type Cfg = { restrict: boolean; members: Record<string, string> }
-type Entry = { at: number; kind: 'out' | 'in' | 'blocked'; who: string; text: string }
 
 // Change the tag when View's fields change: it declines what an earlier
 // version stored, which outlives a reload.
@@ -39,7 +42,7 @@ const view = atom(
 let cache: View = { self: null, peers: [], error: '', tick: 0 }
 let lastSignature = ''
 // What the person is typing in the pane; lost on a reload, which is fine.
-let draft: Draft = { name: '', role: 'research', model: 'claude-sonnet-5-5', effort: '', task: '' }
+let draft: Draft = { name: '', role: 'research', model: DEFAULT_MODEL, effort: '', task: '' }
 // Agent types made for a model and an effort, kept so each is registered once.
 const registered = new Set<string>()
 
@@ -53,10 +56,31 @@ let order = ''
 let seen: { surface: string; robots: boolean } = { surface: '', robots: false }
 // Whether the new-agent form is open.
 let creating = false
+// The conversation open in the Sessões tab, how many of its lines show, and which long ones are unfolded.
+let opened: { a: SessionRef; b: SessionRef } | null = null
+let shownLines = LINES_SHOWN
+const unfolded = new Set<string>()
+let reply = ''
+let replyTo = ''
+let talkNote = ''
+// Asks once before the history is deleted.
+let isClearing = false
+// When each conversation was last looked at; whatever came before this module loaded is not news.
+const lookedAt = new Map<string, number>()
+let loadedAt = 0
 
 async function setView($: EngineInterface, change: (was: View) => View): Promise<void> {
   cache = change(cache)
   await update($, view, () => cache)
+}
+
+/** Opens the pane where there is one to open: a session with no screen still answers its commands. */
+async function openPane($: EngineInterface): Promise<void> {
+  try {
+    await $.ui.open({ id: PANE, title: 'Sessões e equipe' })
+  } catch {
+    // No surface is attached, as under `claude -p`.
+  }
 }
 
 const bump = ($: EngineInterface): Promise<void> => setView($, was => ({ ...was, tick: was.tick + 1 }))
@@ -69,19 +93,56 @@ async function getCfg($: EngineInterface): Promise<Cfg> {
   return { restrict: cfg.restrict === true, members }
 }
 
-async function getLog($: EngineInterface): Promise<Entry[]> {
-  const raw = await $.store.get(LOG_KEY)
+/** Every session's messages, as one history. */
+async function getTalks($: EngineInterface): Promise<TalkLine[]> {
+  const keys = (await $.store.keys()).filter(key => key.startsWith(TALK_PREFIX))
 
-  return Array.isArray(raw) ? (raw as Entry[]) : []
+  return mergeLines(await Promise.all(keys.map(async key => readLines(await $.store.get(key)))))
 }
 
-async function addLog($: EngineInterface, kind: Entry['kind'], who: string, text: string): Promise<void> {
-  const at = await $.clock.now()
-  const entry: Entry = { at, kind, who, text: text.replace(/\s+/g, ' ').slice(0, 70) }
+// Two sends of one session may end together, and each write is a read, a change and a write: one at a time.
+let writing: Promise<void> = Promise.resolve()
 
-  await $.store.set(LOG_KEY, [...(await getLog($)), entry].slice(-LOG_CAP))
+/** Keeps a message in this session's own list. A history that cannot be written never stops the message. */
+function record($: EngineInterface, line: Omit<TalkLine, 'isCut'>): Promise<void> {
+  const write = async (): Promise<void> => {
+    try {
+      const key = `${TALK_PREFIX}${await $.session.id()}`
+      const was = readLines(await $.store.get(key))
+
+      await $.store.set(key, [...was, { ...line, ...clip(line.text) }].slice(-TALK_CAP))
+      await bump($)
+    } catch {
+      // The store is full or busy: the message matters more than its copy.
+    }
+  }
+
+  writing = writing.then(write)
+
+  return writing
+}
+
+/** Drops the conversations of sessions long gone. */
+async function pruneTalks($: EngineInterface): Promise<void> {
+  try {
+    const keys = (await $.store.keys()).filter(key => key.startsWith(TALK_PREFIX))
+    const kept = await Promise.all(keys.map(async key => ({ key, lines: readLines(await $.store.get(key)) })))
+
+    for (const key of staleKeys(kept, await $.clock.now())) await $.store.delete(key)
+  } catch {
+    // Next session's start tries again.
+  }
+}
+
+async function clearTalks($: EngineInterface): Promise<void> {
+  // LOG_KEY is where versions before 0.3.0 kept their excerpts.
+  for (const key of await $.store.keys()) if (key.startsWith(TALK_PREFIX) || key === LOG_KEY) await $.store.delete(key)
+
+  opened = null
   await bump($)
 }
+
+const me = (): SessionRef => cache.self ?? { ref: '', name: 'Esta sessão' }
 
 /** The team belongs to one session, so it is kept under that session's id. */
 async function teamKey($: EngineInterface): Promise<string> {
@@ -108,11 +169,15 @@ async function saveTeam($: EngineInterface, team: Team): Promise<void> {
 }
 
 async function pushChat($: EngineInterface, from: string, to: string, text: string, ok: boolean): Promise<void> {
-  const at = await $.clock.now()
-  const line: ChatLine = { at, from, to, text: text.replace(/\s+/g, ' ').slice(0, 800), ok }
-  const team = await getTeam($)
+  try {
+    const at = await $.clock.now()
+    const line: ChatLine = { at, from, to, text: text.replace(/\s+/g, ' ').slice(0, 800), ok }
+    const team = await getTeam($)
 
-  await saveTeam($, { ...team, chat: [...team.chat, line].slice(-CHAT_CAP) })
+    await saveTeam($, { ...team, chat: [...team.chat, line].slice(-CHAT_CAP) })
+  } catch {
+    // A line that cannot be written must not fail a message that was already sent.
+  }
 }
 
 /** ListAgents answers text: "This session is NAME [ref] ..." and one "  NAME [ref]  ·  info" line per peer. */
@@ -337,6 +402,27 @@ async function sendOrder($: EngineInterface, nodeName: string | null, text: stri
   }
 }
 
+/** What the person writes in an open conversation goes out as this session's message, under the room's rule like any other. */
+async function sendReply($: EngineInterface, to: Peer | undefined, text: string): Promise<string> {
+  if (to === undefined) {
+    return 'Essa sessão não está ao alcance agora.'
+  }
+
+  if (text.trim() === '') {
+    return 'Escreva a mensagem primeiro.'
+  }
+
+  try {
+    // The engine skips a mod's own hook for the mod's own sends, so the room's check and the copy are asked for here.
+    const input: SessionSendInput = { to: `${to.name} [${to.ref}]`, text: text.trim(), origin: { kind: 'plugin', name: PLUGIN } }
+    const sent = await guardSend($, input, e => $.session.send({ to: e.to, text: e.text }), await getCfg($))
+
+    return sent.isDelivered ? `Mensagem entregue a ${to.name}.` : `Não entregou: ${sent.reason}`
+  } catch (fault) {
+    return `Não consegui enviar: ${fault instanceof Error ? fault.message : String(fault)}`
+  }
+}
+
 async function senderNode($: EngineInterface, nodes: TeamNode[], agentId: string | undefined): Promise<TeamNode | undefined> {
   if (agentId === undefined) {
     return undefined
@@ -415,7 +501,7 @@ async function guardSend(
   if (hits.length === 0) {
     // Not a session of the person's: a subagent, a teammate, or an address the mod cannot read.
     if (cfg.restrict && /^(uds|bridge):/.test(e.to)) {
-      await addLog($, 'blocked', e.to, e.text)
+      await record($, { at: await $.clock.now(), from: me(), to: { ref: '', name: e.to }, text: e.text, state: 'blocked' })
 
       return { isDelivered: false, reason: 'Sala de sessões ligada: não consigo confirmar quem é esse endereço. Peça ao usuário para ajustar o painel Sessões.' } as const
     }
@@ -424,13 +510,16 @@ async function guardSend(
   }
 
   const who = hits.map(peer => peer.name).join(', ')
+  const at = await $.clock.now()
+  const only = hits.length === 1 ? (hits[0] as Peer) : undefined
+  const line = { at, from: me(), to: { ref: only?.ref ?? '', name: who }, text: e.text }
 
   if (cfg.restrict) {
     const self = cache.self
     const isIn = (ref: string): boolean => cfg.members[ref] !== undefined
 
     if (self === null || !isIn(self.ref) || !hits.every(peer => isIn(peer.ref))) {
-      await addLog($, 'blocked', who, e.text)
+      await record($, { ...line, from: me(), state: 'blocked' })
 
       return {
         isDelivered: false,
@@ -441,9 +530,31 @@ async function guardSend(
 
   const sent = await next(e)
 
-  await addLog($, sent.isDelivered ? 'out' : 'blocked', who, e.text)
+  await record($, { ...line, state: sent.isDelivered ? 'sent' : 'blocked' })
 
   return sent
+}
+
+/** Keeps a message that came from another session. The sender's name is what its envelope says. */
+async function noteReceived($: EngineInterface, raw: string): Promise<void> {
+  try {
+    const { name, text } = openEnvelope(raw)
+
+    if (name !== null && findPeers(cache.peers, name).length === 0) await refresh($)
+
+    const hits = name === null ? [] : findPeers(cache.peers, name)
+    const from = { ref: hits.length === 1 ? (hits[0] as Peer).ref : '', name: name ?? 'Outra sessão' }
+
+    await record($, { at: await $.clock.now(), from, to: me(), text, state: 'received' })
+  } catch {
+    // The delivery goes on with or without its copy.
+  }
+}
+
+function transcript(thread: Thread): string {
+  const lines = thread.lines.map(line => `${clock(line.at)} ${line.from.name} → ${line.to.name}${line.state === 'blocked' ? ' (bloqueada)' : ''}: ${line.text}${line.isCut ? ' […]' : ''}`)
+
+  return [`${thread.a.name} ⇄ ${thread.b.name}`, ...lines].join('\n')
 }
 
 /** Lowercase and without accents, so "Líder", "lider" and "LIDER" are one word. */
@@ -464,17 +575,20 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'sessoes',
-      description: 'Painel de sessões: /sessoes, /sessoes ligar|desligar, add <nome|ref>, rm <nome|ref>, limpar',
+      description: 'Painel de sessões: /sessoes, /sessoes ligar|desligar, add <nome|ref>, rm <nome|ref>, limpar, conversas [nome], apagar',
     })
     await $.command.register({
       name: 'equipe',
       description: 'Equipe de agentes: /equipe, /equipe criar Nome | função | modelo (ex.: fable 5.2 high) | chefe | escopo opcional, /equipe ordem Nome | texto, regra livre|hierarquia, remover <nome>',
     })
-    void $.ui.open({ id: PANE, title: 'Sessões e equipe' })
+    void openPane($)
+    loadedAt = await $.clock.now()
+    await pruneTalks($)
     await refresh($)
     $.clock.every(POLL_MS, async () => {
       const agents = (await $.agent.list()).map(agent => [agent.id, String(agent.status)])
-      const signature = JSON.stringify([await $.store.get(CFG_KEY), await $.store.get(LOG_KEY), await $.store.get(await teamKey($)), agents])
+      const talks = await getTalks($)
+      const signature = JSON.stringify([await $.store.get(CFG_KEY), talks.length, talks.at(-1)?.at, await $.store.get(await teamKey($)), agents])
 
       if (signature !== lastSignature) {
         lastSignature = signature
@@ -518,6 +632,22 @@ export const register: Register = on => {
     } else if (word === 'limpar') {
       await $.store.set(CFG_KEY, { restrict: false, members: {} })
       await bump($)
+    } else if (word === 'conversas') {
+      const threads = threadsOf(await getTalks($))
+
+      if (target === '') {
+        const rows = threads.map(thread => `${thread.a.name} ⇄ ${thread.b.name}: ${thread.lines.length} mensagens, última às ${clock(thread.lines.at(-1)?.at ?? 0)}`)
+
+        return { text: rows.length === 0 ? 'Nenhuma conversa entre sessões ainda.' : `${rows.join('\n')}\nPara ler: /sessoes conversas <nome>.` }
+      }
+
+      const hits = threads.filter(thread => [thread.a, thread.b].some(one => one.ref === target || plain(one.name).includes(plain(target))))
+
+      return { text: hits.length === 0 ? 'Nenhuma conversa com essa sessão.' : hits.map(transcript).join('\n\n') }
+    } else if (word === 'apagar') {
+      await clearTalks($)
+
+      return { text: 'Apaguei o histórico de conversas entre sessões guardado neste computador.' }
     } else if (word === 'add' || word === 'rm') {
       await refresh($)
       const everyone: SessionRef[] = [...(cache.self === null ? [] : [cache.self]), ...cache.peers]
@@ -541,7 +671,7 @@ export const register: Register = on => {
       await bump($)
     } else {
       tab = 'sessions'
-      await $.ui.open({ id: PANE, title: 'Sessões e equipe' })
+      await openPane($)
       await refresh($)
     }
 
@@ -631,7 +761,7 @@ export const register: Register = on => {
         return { text: `Função desconhecida. Use: ${ROLES.map(job => job.label.toLowerCase()).join(', ')}.` }
       }
 
-      const chosen = modelWord === '' ? { id: 'claude-sonnet-5-5', effort: '' } : parseModel(modelWord)
+      const chosen = modelWord === '' ? { id: DEFAULT_MODEL, effort: '' } : parseModel(modelWord)
 
       if (chosen === undefined) {
         return { text: `Modelo desconhecido. Exemplos: "fable 5.2 high", "opus", "sonnet 5", "haiku". Famílias: ${MAKERS.map(maker => `${CATALOG[maker].label} ${CATALOG[maker].versions.map(version => version.label).join('/')}`).join(', ')}. Esforço: ${EFFORTS.join(', ')}.` }
@@ -649,7 +779,7 @@ export const register: Register = on => {
     }
 
     tab = 'team'
-    await $.ui.open({ id: PANE, title: 'Sessões e equipe' })
+    await openPane($)
 
     return { text: `Regra: ${team.rule === 'free' ? 'livre' : 'hierarquia'}.\n${treeText(team.nodes)}` }
   })
@@ -678,10 +808,12 @@ export const register: Register = on => {
   })
 
   on('session.receive', async ($, e, next) => {
-    if (e.origin?.kind === 'peer' || e.origin?.kind === 'peer-send-message') {
-      const from = /from[=:]\s*"?([^"\n>\]]{1,40})/.exec(e.text)?.[1]?.trim() ?? 'outra sessão'
+    const isPeer = e.origin?.kind === 'peer' || e.origin?.kind === 'peer-send-message'
+    // A team's agents write to this session as peers too. Theirs is the team's conversation, not the sessions'.
+    const isAgent = e.agentId !== undefined || 'teammate' in (e.origin ?? {}) || /^\s*<agent-message\b/.test(e.text)
 
-      await addLog($, 'in', from, e.text)
+    if (isPeer && !isAgent) {
+      await noteReceived($, e.text)
     }
 
     return next(e)
@@ -697,12 +829,11 @@ export const register: Register = on => {
     const cfg = await getCfg($)
     const team = await getTeam($)
     const agents = await $.agent.list()
-    const log = (await getLog($)).slice(-SHOWN).reverse()
     const isIn = (ref: string): boolean => cfg.members[ref] !== undefined
     const statusOf = (id: string): string => {
       const status = String(agents.find(agent => agent.id === id)?.status ?? 'gone')
 
-      return status === 'running' ? '● trabalhando' : status === 'idle' || status === 'waiting' ? '○ aguardando' : status === 'completed' ? '✓ terminou' : status === 'failed' ? '✗ falhou' : '· fora'
+      return status === 'running' ? '● trabalhando' : status === 'idle' || status === 'waiting' ? '○ aguardando' : status === 'completed' ? '✓ terminou' : status === 'failed' ? '✗ falhou' : 'fora'
     }
     const face = (model: string, role: string) => {
       const look = avatarOf(model, role)
@@ -725,26 +856,64 @@ export const register: Register = on => {
       Svg === undefined ? (
         face(model, role)
       ) : (
-        <Svg source={robotSvg(model, role, state, scale)} alt={`${roleOf(role).label} ${model}`} width={GRID_W * scale} height={GRID_H * scale} />
+        <Svg source={robotSvg(model, role, state, scale, scale === SMALL)} alt={`Robô ${roleOf(role).label}, ${modelLabel(model)}`} {...sizeOf(scale, scale === SMALL)} />
       )
+    // A session's robot comes from its code, so it looks the same in every pane.
+    const peerOf = (one: SessionRef): Peer | undefined => current.peers.find(peer => (one.ref === '' ? peer.name === one.name : peer.ref === one.ref))
+    const isSelf = (one: SessionRef): boolean => current.self !== null && one.ref === current.self.ref
+    const activity = (one: SessionRef): string => peerOf(one)?.info.split('  ·  ')[1]?.trim() ?? ''
+    const sessionState = (one: SessionRef): RobotState => (isSelf(one) ? 'idle' : peerOf(one) === undefined ? 'gone' : /busy|running|working/.test(activity(one)) ? 'running' : 'idle')
+    const portrait = (one: SessionRef, scale: number) => {
+      const code = one.ref === '' ? one.name : one.ref
+
+      return Svg === undefined ? (
+        <Text backgroundColor={sessionTint(code)} color="#ffffff" weight="bold">
+          {' ◕‿◕ '}
+        </Text>
+      ) : (
+        <Svg source={sessionSvg(code, sessionState(one), scale, scale === SMALL)} alt={`Robô de ${one.name}`} {...sizeOf(scale, scale === SMALL)} />
+      )
+    }
     const create = async (): Promise<void> => {
       note = await createAgent($, team.selected, draft)
       draft = { ...draft, name: '', task: '' }
       await bump($)
     }
-    const sessionRow = (one: SessionRef, info: string) => (
-      <Box key={one.ref}>
-        <Text>
-          {isIn(one.ref) ? '● ' : '○ '}
-          {one.name} [{one.ref}] {info}
-        </Text>
-        <Button
-          key={`toggle-${one.ref}`}
-          label={isIn(one.ref) ? 'Remover' : 'Adicionar'}
-          onPress={() => toggleMember($, one.ref, one.name)}
-        />
-      </Box>
-    )
+    const openTalk = (a: SessionRef, b: SessionRef): Promise<void> => {
+      opened = { a, b }
+      shownLines = LINES_SHOWN
+      unfolded.clear()
+      reply = ''
+      replyTo = ''
+      talkNote = ''
+
+      return bump($)
+    }
+    const sessionRow = (one: SessionRef) => {
+      const doing = activity(one)
+      const label = isSelf(one) ? 'esta sessão' : doing === 'idle' ? 'livre' : /busy|running|working/.test(doing) ? 'trabalhando' : doing
+      const self = current.self
+
+      return (
+        <Box key={one.ref} gap="xs" alignItems="center" flexWrap="wrap">
+          {portrait(one, BIG)}
+          <Box flexDirection="column" flexGrow={1}>
+            <Text weight="semibold">{one.name}</Text>
+            <Text dimColor>
+              [{one.ref}] · {label === '' ? 'ao alcance' : label} · {isIn(one.ref) ? '● na sala' : '○ fora da sala'}
+            </Text>
+          </Box>
+          <Box gap="xs">
+            {!isSelf(one) && self !== null && <Button key={`talk-${one.ref}`} label="Conversar" onPress={() => openTalk(self, { ref: one.ref, name: one.name })} />}
+            <Button
+              key={`toggle-${one.ref}`}
+              label={isIn(one.ref) ? 'Remover' : 'Adicionar'}
+              onPress={() => toggleMember($, one.ref, one.name)}
+            />
+          </Box>
+        </Box>
+      )
+    }
     const tabs = (
       <Box gap="xs">
         <Button key="tab-team" label="Equipe" variant={tab === 'team' ? 'primary' : 'secondary'} hotkey="e" onPress={() => { tab = 'team'; return bump($) }} />
@@ -760,7 +929,110 @@ export const register: Register = on => {
       </Box>
     )
 
+    if (tab === 'sessions' && opened !== null) {
+      const { a, b } = opened
+      const key = threadKey(a, b)
+      const lines = threadsOf(await getTalks($)).find(thread => thread.key === key)?.lines ?? []
+      const targets = [a, b].filter(one => !isSelf(one)).map(peerOf).filter((peer): peer is Peer => peer !== undefined)
+      const target = targets.find(peer => peer.ref === replyTo) ?? targets[0]
+      const send = async (): Promise<void> => {
+        talkNote = await sendReply($, target, reply)
+        if (talkNote.startsWith('Mensagem entregue')) reply = ''
+        await bump($)
+      }
+
+      lookedAt.set(key, lines.at(-1)?.at ?? 0)
+
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabs}
+          <Box gap="xs" alignItems="center" flexWrap="wrap">
+            <Button key="talk-back" label="Voltar" hotkey="v" onPress={() => { opened = null; return bump($) }} />
+            {portrait(a, SMALL)}
+            <Text weight="semibold">{a.name} ⇄ {b.name}</Text>
+            {portrait(b, SMALL)}
+          </Box>
+          {section(
+            'Escrever',
+            targets.length === 0 ? (
+              <Text dimColor>Nenhuma das duas sessões está ao alcance agora. Dá para ler, mas não para escrever.</Text>
+            ) : (
+              <Box flexDirection="column" gap="xs">
+                {targets.length > 1 && (
+                  <Select
+                    key="reply-to"
+                    label="Para"
+                    options={targets.map(peer => ({ value: peer.ref, label: peer.name }))}
+                    value={target?.ref ?? ''}
+                    onSelect={value => { replyTo = value; return bump($) }}
+                  />
+                )}
+                <Input
+                  key="reply"
+                  placeholder={`mensagem para ${target?.name ?? ''}`}
+                  value={reply}
+                  onInput={value => { reply = value }}
+                  onSubmit={value => { reply = value; return send() }}
+                />
+                <Box>
+                  <Button key="reply-send" label="Enviar" variant="primary" onPress={() => send()} />
+                </Box>
+                <Text dimColor>{talkNote === '' ? 'Sai como mensagem desta sessão.' : talkNote}</Text>
+              </Box>
+            ),
+          )}
+          {section(
+            lines.length === 0 ? 'Mensagens' : `Mensagens (${lines.length}), a mais recente primeiro`,
+            <Box flexDirection="column" gap={1}>
+              {lines.length === 0 && <Text dimColor>Nenhuma mensagem entre elas ainda.</Text>}
+              {lines.slice(-shownLines).reverse().map(line => {
+                const id = `${line.at}-${line.from.name}-${line.text.length}`
+                const isLong = line.text.length > LINE_CHARS
+                const isWhole = !isLong || unfolded.has(id)
+
+                return (
+                  <Box key={`line-${id}`} gap="xs" alignItems="flex-start">
+                    {portrait(line.from, SMALL)}
+                    <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+                      <Text>
+                        <Text weight="semibold" color={sessionTint(line.from.ref === '' ? line.from.name : line.from.ref)}>{line.from.name}</Text>
+                        <Text dimColor> {clock(line.at)}{line.state === 'blocked' ? ' · ✗ não entregue' : ''}</Text>
+                      </Text>
+                      <Text dimColor={line.state === 'blocked'}>
+                        {isWhole ? line.text : `${line.text.slice(0, LINE_CHARS)}…`}
+                        {isWhole && line.isCut ? ' […]' : ''}
+                      </Text>
+                      {isLong && (
+                        <Box>
+                          <Button
+                            key={`fold-${id}`}
+                            label={isWhole ? 'Ver menos' : 'Ver tudo'}
+                            onPress={() => {
+                              if (!unfolded.delete(id)) unfolded.add(id)
+
+                              return bump($)
+                            }}
+                          />
+                        </Box>
+                      )}
+                    </Box>
+                  </Box>
+                )
+              })}
+              {lines.length > shownLines && (
+                <Box>
+                  <Button key="older" label={`Mostrar mais antigas (${lines.length - shownLines})`} onPress={() => { shownLines += LINES_SHOWN; return bump($) }} />
+                </Box>
+              )}
+            </Box>,
+          )}
+        </Box>
+      )
+    }
+
     if (tab === 'sessions') {
+      const threads = threadsOf(await getTalks($))
+
       return (
         <Box flexDirection="column" gap={1}>
           {tabs}
@@ -776,25 +1048,61 @@ export const register: Register = on => {
             </Box>,
           )}
           {section(
+            `Conversas (${threads.length})`,
+            <Box flexDirection="column" gap="xs">
+              {threads.length === 0 && <Text dimColor>Quando uma sessão escrever para outra, a conversa aparece aqui.</Text>}
+              {threads.slice(0, THREADS_SHOWN).map(thread => {
+                const last = thread.lines.at(-1) as TalkLine
+                const isNew = last.at > (lookedAt.get(thread.key) ?? loadedAt)
+                const said = last.text.replace(/\s+/g, ' ')
+
+                return (
+                  <Box key={`thread-${thread.key}`} flexDirection="column">
+                    <Box gap="xs" alignItems="center">
+                      {portrait(thread.a, SMALL)}
+                      {portrait(thread.b, SMALL)}
+                      <Box flexGrow={1} flexShrink={1}>
+                        <Text weight={isNew ? 'bold' : 'semibold'}>
+                          {isNew ? '● ' : ''}{thread.a.name} ⇄ {thread.b.name}
+                        </Text>
+                      </Box>
+                      <Button key={`open-${thread.key}`} label={`Ver (${thread.lines.length})`} variant={isNew ? 'primary' : 'secondary'} onPress={() => openTalk(thread.a, thread.b)} />
+                    </Box>
+                    <Text dimColor maxLines={2}>
+                      {clock(last.at)} {last.from.name}{last.state === 'blocked' ? ' (não entregue)' : ''}: {said.length > PREVIEW_CHARS ? `${said.slice(0, PREVIEW_CHARS)}…` : said}
+                    </Text>
+                  </Box>
+                )
+              })}
+              {threads.length > THREADS_SHOWN && <Text dimColor>Mais {threads.length - THREADS_SHOWN} em /sessoes conversas.</Text>}
+              {threads.length > 0 && (
+                <Box gap="xs">
+                  <Button
+                    key="clear-talks"
+                    label={isClearing ? 'Confirmar: apagar tudo' : 'Apagar histórico'}
+                    dimColor
+                    onPress={() => {
+                      const isSure = isClearing
+
+                      isClearing = !isClearing
+
+                      return isSure ? clearTalks($) : bump($)
+                    }}
+                  />
+                  {isClearing && <Button key="keep-talks" label="Cancelar" onPress={() => { isClearing = false; return bump($) }} />}
+                </Box>
+              )}
+            </Box>,
+          )}
+          {section(
             'Esta sessão',
-            current.self === null ? <Text dimColor>Ainda não identificada.</Text> : sessionRow(current.self, ''),
+            current.self === null ? <Text dimColor>Ainda não identificada.</Text> : sessionRow(current.self),
           )}
           {section(
             `Outras sessões (${current.peers.length})`,
             <Box flexDirection="column" gap="xs">
               {current.peers.length === 0 && <Text dimColor>Nenhuma outra sessão alcançável.</Text>}
-              {current.peers.map(peer => sessionRow(peer, `· ${peer.info.split('  ·  ')[0] ?? ''}`))}
-            </Box>,
-          )}
-          {section(
-            'Atividade',
-            <Box flexDirection="column" gap="xs">
-              {log.length === 0 && <Text dimColor>Nada ainda.</Text>}
-              {log.map(entry => (
-                <Text dimColor={entry.kind === 'in'}>
-                  {clock(entry.at)} {entry.kind === 'out' ? 'enviou para' : entry.kind === 'in' ? 'recebeu de' : 'bloqueou para'} {entry.who}: {entry.text}
-                </Text>
-              ))}
+              {current.peers.map(sessionRow)}
             </Box>,
           )}
         </Box>

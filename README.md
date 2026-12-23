@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.2.3-6f42c1" alt="Version 0.2.3">
-  <img src="https://img.shields.io/badge/tests-13%20passing-2ea44f" alt="13 tests passing">
+  <img src="https://img.shields.io/badge/version-0.3.0-6f42c1" alt="Version 0.3.0">
+  <img src="https://img.shields.io/badge/tests-23%20passing-2ea44f" alt="23 tests passing">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-orange" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/for-Claude%20Code-d97757" alt="For Claude Code">
   <img src="https://img.shields.io/badge/tested%20on-Windows%2011-0078d4" alt="Tested on Windows 11">
@@ -15,9 +15,9 @@
 
 A side pane for [Claude Code](https://code.claude.com) with two jobs.
 
-**Sessions.** Claude Code can already let one session message another. `session-room` shows you which sessions are reachable and lets you decide which of them may talk to each other, by putting them in a **room**.
+**Sessions.** Claude Code can already let one session message another. `session-room` shows you which sessions are reachable lets you **read what they say to each other**, and lets you decide which of them may talk, by putting them in a **room**.
 
-**Team.** Build a small team of agents with a hierarchy, give each one a role, an exact model version and an effort level, send orders to a leader, and read the results in the same pane. Every agent gets a pixel robot that changes with its role and its model.
+**Team.** Build a small team of agents with a hierarchy, give each one a role, an exact model version and an effort level, send orders to a leader, and read the results in the same pane. Every agent gets a pixel robot that changes with its role, its model and what it is doing. Every session gets one too.
 
 It is a [mod](https://code.claude.com/docs/en/plugins/mods/overview): it runs inside Claude Code, draws the pane, and hooks the messages that move between sessions and agents. No server, no account, no network calls.
 
@@ -29,7 +29,24 @@ It is a [mod](https://code.claude.com/docs/en/plugins/mods/overview): it runs in
 
 ## Contents
 
-[The room](#the-room) · [The team](#the-team) · [Orders and results](#orders-and-results) · [Leader mode](#leader-mode) · [Install](#install) · [Commands](#commands) · [How it works](#how-it-works) · [Honest limits](#honest-limits) · [Develop and test](#develop-and-test)
+[Conversations](#conversations) · [The room](#the-room) · [The team](#the-team) · [Orders and results](#orders-and-results) · [Leader mode](#leader-mode) · [Install](#install) · [Commands](#commands) · [How it works](#how-it-works) · [Honest limits](#honest-limits) · [Develop and test](#develop-and-test)
+
+## Conversations
+
+<p align="center"><img src="docs/images/conversations.png" alt="The Sessions tab with a list of conversations, and one of them open with its messages" width="860"></p>
+
+The **Conversas** list in the **Sessões** tab shows every conversation between sessions that have the mod, including the ones this session takes no part in. The latest comes first, and a `●` marks what is new since you last looked.
+
+- **Ver** opens a conversation: who said what, when, and what was not delivered. Long messages unfold with **Ver tudo**.
+- **Escrever** sends a message of your own to either side, or to any session with **Conversar** on its row. It goes out as this session's message and obeys the room.
+- **Apagar histórico** deletes the stored conversations, after asking once.
+- In a terminal, `/sessoes conversas Name` prints the same thing.
+
+Each session keeps its last 40 messages, up to 1,500 characters each. Sessions quiet for 7 days are dropped.
+
+Each session also has its own robot, picked from its code, so you can tell them apart at a glance. The shape of a session's robot means nothing: only an agent's shape follows its role.
+
+<p align="center"><sub>The picture is the mod's own pane with made-up conversations, drawn outside the app. Colours and spacing in Claude Code follow your theme.</sub></p>
 
 ## The room
 
@@ -39,7 +56,7 @@ The **Sessions** tab lists the Claude Code sessions on your machine that this se
 
 - **Room off** (the default): nothing changes. Every session can message every other, as Claude Code allows.
 - **Room on**: a session can only message a session that is also in the room. A message to anyone else is refused, and the model that tried is told why.
-- An **Atividade** (activity) list shows the last messages sent, received and blocked, with a short excerpt of each.
+- A refused message shows up in **Conversas** as not delivered.
 
 The room is stored once and shared by every session that has the mod loaded.
 
@@ -61,23 +78,25 @@ The **Equipe** (team) tab builds a tree of agents. Pick a parent with **Selecion
 
 | Role | Command word | Robot | Instruction in one line |
 |---|---|---|---|
-| Líder | `lider`, `lead` | round head, star on the chest | coordinate, delegate, join the results |
-| Pesquisador | `pesquisador`, `research` | wide visor | investigate and summarise with precision |
-| Construtor | `construtor`, `build` | hard hat, broad shoulders | implement what was asked |
-| Revisor | `revisor`, `review` | monocle | review other people's work and name concrete problems |
-| Redator | `redator`, `write` | pen antenna | write clear, direct text |
-| Testador | `testador`, `test` | two antennas | test, try to break it, report what failed |
+| Líder | `lider`, `lead` | cape and a star on the chest | coordinate, delegate, join the results |
+| Pesquisador | `pesquisador`, `research` | hovering drone, one big lens | investigate and summarise with precision |
+| Construtor | `construtor`, `build` | hard hat, treads, hazard stripes | implement what was asked |
+| Revisor | `revisor`, `review` | screen head, bow tie, checklist | review other people's work and name concrete problems |
+| Redator | `redator`, `write` | notebook with a pencil | write clear, direct text |
+| Testador | `testador`, `test` | flask of bubbling liquid | test, try to break it, report what failed |
 
 ### Models, versions and effort
 
-The list comes from the Claude API's published model list, checked on 2026-11-03.
+The list comes from the Claude API's published model list, checked on 2026-12-23.
 
 | Family | Versions | Accessory on the robot |
 |---|---|---|
 | Fable | 5.2, 5.1, 5.0 | halo |
-| Opus | 5.5, 5.0 | crown |
-| Sonnet | 5.5, 5.0 | glasses |
+| Opus | 5.6, 5.5, 5.0 | crown |
+| Sonnet | 5.6, 5.5, 5.0 | glasses |
 | Haiku | 5.5 | cap |
+
+The eyes follow the state: they blink while the agent works, smile when it is done and close when it is gone.
 
 Effort is `low`, `medium`, `high`, `xhigh` or `max`. A model may cap it.
 
@@ -147,8 +166,10 @@ To remove it: `claude plugin uninstall session-room`.
 | `/sessoes` | Opens the Sessões tab |
 | `/sessoes ligar`, `desligar` | Turns the room on or off |
 | `/sessoes add Name`, `rm Name`, `limpar` | Adds, removes or clears the sessions in the room |
+| `/sessoes conversas`, `conversas Name` | Lists the conversations between sessions, or prints the ones with that session |
+| `/sessoes apagar` | Deletes the stored conversations at once, without asking |
 
-Pane shortcuts: `e` and `t` switch tabs, `l` leader, `o` send order, `n` new agent, `c` create, `s` room, `r` refresh.
+Pane shortcuts: `e` and `t` switch tabs, `l` leader, `o` send order, `n` new agent, `c` create, `s` room, `r` refresh, `v` back from a conversation.
 
 ## How it works
 
@@ -156,11 +177,11 @@ Pane shortcuts: `e` and `t` switch tabs, `l` leader, `o` send order, `n` new age
 |---|---|
 | `ui.render` | Draws the pane. Robots are SVG on the desktop, editor and phone surfaces, and a text face in a terminal |
 | `session.send` | Checks every message that leaves a session or an agent against the room and the team rule, and refuses the ones that break them. If the check itself fails while the room is on, the message is refused, never let through |
-| `session.receive` | Logs messages that arrive from other sessions. It cannot tell who sent them, so it never blocks |
+| `session.receive` | Keeps messages that arrive from other sessions. The sender's name is what the message claims, good enough for a history and not for a guard, so it never blocks |
 | `prompt.compose` | Adds the roster to the main session's system prompt when leader mode is on |
 | `command.run` | Handles `/equipe` and `/sessoes` |
 
-Everything is kept in the plugin's own JSON store on your machine. The room is shared by all sessions. A team belongs to the session that made it. The activity log keeps a 70 character excerpt of each message and the team conversation keeps up to 800, locally.
+Everything is kept in the plugin's own JSON store on your machine. The room is shared by all sessions. A team belongs to the session that made it. Conversations between sessions are kept as plain text, up to 1,500 characters a message, where every session with the mod can read them. The team conversation keeps up to 800. All of it stays on your machine.
 
 It makes no network request and has no telemetry. It reads the list of reachable sessions the way Claude Code itself prints it, and creates agents with Claude Code's own spawn call.
 
@@ -169,6 +190,8 @@ It makes no network request and has no telemetry. It reads the list of reachable
 - **Used for real on Windows 11, native, in the desktop app's Code tab.** The test suite also draws the pane on the terminal surface, but nobody has used it there by hand. macOS and Linux should work, since everything goes through the mod API, but they are untested.
 - **Effort was verified in tests, not yet in a long live run.** The exact model version was confirmed from an agent's own conversation record. The effort path is covered by the test suite and by the fallback that tells you when it was not applied.
 - **The model list is a fixed table** in `hooks/avatar.ts` (`CATALOG`). When a new model ships, add it there.
+- **A conversation is seen only if one side has the mod.** Two sessions without it, or sessions still on an older version, leave no trace. When only the receiver has it, the name shown is the one the message claims.
+- **The new pane was checked by tests and in pictures, not yet by hand in the desktop app.** The commands were run in Claude Code itself.
 - **The room blocks what a session sends.** The receiving side cannot identify the sender, so a session without the mod is not held to the room.
 - **Removing an agent takes it out of the tree.** It does not stop one that is working. It finishes on its own.
 - **An agent costs tokens** every time it receives something. An idle agent costs nothing.
@@ -182,11 +205,12 @@ session-room/
 ├── .claude-plugin/        plugin.json and marketplace.json
 ├── hooks/
 │   ├── register.tsx       the hooks and the pane
+│   ├── talks.ts           conversations between sessions
 │   ├── team.ts            hierarchy, rules, prompts
 │   ├── avatar.ts          roles, the model catalogue, faces
 │   └── sprites.ts         the pixel robots, drawn as SVG
 ├── types/index.d.ts       the plugin's state contract
-├── tests/                 the QA suite (13 tests)
+├── tests/                 the QA suite (23 tests)
 └── docs/images/           the pictures in this README
 ```
 
@@ -197,7 +221,7 @@ claude plugin test .
 
 Try a change without installing: `claude --plugin-dir .`
 
-The pictures in `docs/images` are generated from the mod's own robot code. You can replace any of them with your own artwork under the same file name.
+The pictures in `docs/images` are generated from the mod's own robot code, except the banner and the social card. You can replace any of them with your own artwork under the same file name.
 
 ## License
 

@@ -1,5 +1,15 @@
 export type SessionRef = { ref: string; name: string }
 export type Peer = { ref: string; name: string; info: string }
+/** One message between two sessions, kept by the session that sent, refused or received it. */
+export type TalkLine = {
+  at: number
+  from: SessionRef
+  /** An empty ref is a session the mod knows by name only. */
+  to: SessionRef
+  text: string
+  isCut: boolean
+  state: 'sent' | 'blocked' | 'received'
+}
 export type View = {
   self: SessionRef | null
   peers: Peer[]

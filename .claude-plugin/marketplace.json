@@ -5,13 +5,13 @@
     "url": "https://github.com/KaduNazareth"
   },
   "metadata": {
-    "description": "A side pane for Claude Code: a room for the sessions that should talk, and a team of agents with a hierarchy, orders, results and pixel robots."
+    "description": "A side pane for Claude Code: read what your sessions say to each other, choose which ones may talk, and run a team of agents with a hierarchy, orders, results and pixel robots."
   },
   "plugins": [
     {
       "name": "session-room",
       "source": "./",
-      "description": "A room for the sessions that should talk, and a team of agents with a hierarchy, orders, results and pixel robots."
+      "description": "Read what your sessions say to each other, choose which ones may talk, and run a team of agents with a hierarchy, orders, results and pixel robots."
     }
   ]
 }
