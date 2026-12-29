@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- New: the `Sala` card lists who is in the room. `Pôr na sala` moves a session into it and `Tirar da sala` moves it back to `Fora da sala`.
+- New: titles follow Claude Code. Renaming a session renames it in the room, in old conversations and in `/sessoes`, within seconds.
+- New: a message that arrives while a conversation is open waits behind `Mostrar novas`.
+- Fix: with the room on, a message addressed by the desktop app's own address (`local_…`) skipped the room and was left out of the history. It is now checked and recorded, and an address that cannot be matched is refused.
+- Fix: a session left the room when it restarted, because its code changes. It now stays.
+- Fix: the pane redrew itself up to four seconds after every click and at the end of every turn, even with nothing new. It now redraws only on a change.
+- Fix: `Ver`, `Ver tudo`, `Mostrar mais antigas` and `Voltar` say where the pane should land, instead of leaving it to the app.
+
 ## 0.3.0
 
 - New: read the conversations between sessions. The Sessões tab lists them all, including the ones this session is not in, and opens each one with its full messages. It replaces the Atividade list and its 70 character excerpts.

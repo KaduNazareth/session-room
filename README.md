@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.3.0-6f42c1" alt="Version 0.3.0">
-  <img src="https://img.shields.io/badge/tests-23%20passing-2ea44f" alt="23 tests passing">
+  <img src="https://img.shields.io/badge/version-0.4.0-6f42c1" alt="Version 0.4.0">
+  <img src="https://img.shields.io/badge/tests-30%20passing-2ea44f" alt="30 tests passing">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-orange" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/for-Claude%20Code-d97757" alt="For Claude Code">
   <img src="https://img.shields.io/badge/tested%20on-Windows%2011-0078d4" alt="Tested on Windows 11">
@@ -15,7 +15,7 @@
 
 A side pane for [Claude Code](https://code.claude.com) with two jobs.
 
-**Sessions.** Claude Code can already let one session message another. `session-room` shows you which sessions are reachable lets you **read what they say to each other**, and lets you decide which of them may talk, by putting them in a **room**.
+**Sessions.** Claude Code can already let one session message another. `session-room` shows you which sessions are reachable, lets you **read what they say to each other**, and lets you decide which of them may talk, by putting them in a **room**.
 
 **Team.** Build a small team of agents with a hierarchy, give each one a role, an exact model version and an effort level, send orders to a leader, and read the results in the same pane. Every agent gets a pixel robot that changes with its role, its model and what it is doing. Every session gets one too.
 
@@ -37,14 +37,14 @@ It is a [mod](https://code.claude.com/docs/en/plugins/mods/overview): it runs in
 
 The **Conversas** list in the **Sessões** tab shows every conversation between sessions that have the mod, including the ones this session takes no part in. The latest comes first, and a `●` marks what is new since you last looked.
 
-- **Ver** opens a conversation: who said what, when, and what was not delivered. Long messages unfold with **Ver tudo**.
+- **Ver** opens a conversation: who said what, when, and what was not delivered. Long messages unfold with **Ver tudo**. A message that arrives while you read waits behind **Mostrar novas**, so the text does not move under you.
 - **Escrever** sends a message of your own to either side, or to any session with **Conversar** on its row. It goes out as this session's message and obeys the room.
 - **Apagar histórico** deletes the stored conversations, after asking once.
 - In a terminal, `/sessoes conversas Name` prints the same thing.
 
 Each session keeps its last 40 messages, up to 1,500 characters each. Sessions quiet for 7 days are dropped.
 
-Each session also has its own robot, picked from its code, so you can tell them apart at a glance. The shape of a session's robot means nothing: only an agent's shape follows its role.
+Each session also has its own robot, picked from the session itself, so it stays the same after a restart and you can tell them apart at a glance. The shape of a session's robot means nothing: only an agent's shape follows its role.
 
 <p align="center"><sub>The picture is the mod's own pane with made-up conversations, drawn outside the app. Colours and spacing in Claude Code follow your theme.</sub></p>
 
@@ -52,13 +52,13 @@ Each session also has its own robot, picked from its code, so you can tell them 
 
 <p align="center"><img src="docs/images/room.png" alt="Three sessions inside a dashed room talk to each other, a fourth outside it is refused" width="860"></p>
 
-The **Sessions** tab lists the Claude Code sessions on your machine that this session can reach, each with an **Adicionar** (add) or **Remover** (remove) button.
+The **Sessions** tab lists the Claude Code sessions on your machine that this session can reach, in two groups: **Sala** (the room), at the top, and **Fora da sala** (outside it). **Pôr na sala** moves a session into the room's card and **Tirar da sala** moves it back.
 
 - **Room off** (the default): nothing changes. Every session can message every other, as Claude Code allows.
 - **Room on**: a session can only message a session that is also in the room. A message to anyone else is refused, and the model that tried is told why.
 - A refused message shows up in **Conversas** as not delivered.
 
-The room is stored once and shared by every session that has the mod loaded.
+The room is stored once and shared by every session that has the mod loaded. A session is shown under the title it has in Claude Code: rename it and the pane, old conversations included, follows within seconds. A session that has the mod stays in the room when it restarts.
 
 ## The team
 
@@ -191,8 +191,8 @@ It makes no network request and has no telemetry. It reads the list of reachable
 - **Effort was verified in tests, not yet in a long live run.** The exact model version was confirmed from an agent's own conversation record. The effort path is covered by the test suite and by the fallback that tells you when it was not applied.
 - **The model list is a fixed table** in `hooks/avatar.ts` (`CATALOG`). When a new model ships, add it there.
 - **A conversation is seen only if one side has the mod.** Two sessions without it, or sessions still on an older version, leave no trace. When only the receiver has it, the name shown is the one the message claims.
-- **The new pane was checked by tests and in pictures, not yet by hand in the desktop app.** The commands were run in Claude Code itself.
-- **The room blocks what a session sends.** The receiving side cannot identify the sender, so a session without the mod is not held to the room.
+- **Where the pane scrolls to was not checked by hand in the desktop app.** The test kit cannot run a mod's scroll call. Everything else in the pane is covered by tests and pictures.
+- **The room blocks what a session sends.** The receiving side cannot identify the sender, so a session without the mod is not held to the room. With the room on, an address of the desktop app (`local_…`) that the mod cannot match to a session is refused: open that session once with this version so it can be recognised. A message sent through some other tool, such as the desktop app's own session tools, may not pass through the room.
 - **Removing an agent takes it out of the tree.** It does not stop one that is working. It finishes on its own.
 - **An agent costs tokens** every time it receives something. An idle agent costs nothing.
 - **Agents are subagents of the session that made them.** They are not new sessions in the desktop app.
@@ -205,12 +205,13 @@ session-room/
 ├── .claude-plugin/        plugin.json and marketplace.json
 ├── hooks/
 │   ├── register.tsx       the hooks and the pane
+│   ├── people.ts          who each session is, across restarts and new names
 │   ├── talks.ts           conversations between sessions
 │   ├── team.ts            hierarchy, rules, prompts
 │   ├── avatar.ts          roles, the model catalogue, faces
 │   └── sprites.ts         the pixel robots, drawn as SVG
 ├── types/index.d.ts       the plugin's state contract
-├── tests/                 the QA suite (23 tests)
+├── tests/                 the QA suite (30 tests)
 └── docs/images/           the pictures in this README
 ```
 

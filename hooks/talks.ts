@@ -45,6 +45,11 @@ export function openEnvelope(raw: string): { name: string | null; text: string }
   return { name: name === undefined || name === '' ? null : name, text: found[2] ?? '' }
 }
 
+/** The address a message from another session says it came from. */
+export function addressOf(raw: string): string | null {
+  return /<cross-session-message\b[^>]*?\bfrom="([^"]+)"/.exec(raw)?.[1] ?? null
+}
+
 function isLine(raw: unknown): raw is TalkLine {
   const line = raw as Partial<TalkLine> | null
 

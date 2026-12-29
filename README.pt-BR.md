@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-0.3.0-6f42c1" alt="Versão 0.3.0">
-  <img src="https://img.shields.io/badge/testes-23%20passando-2ea44f" alt="23 testes passando">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-0.4.0-6f42c1" alt="Versão 0.4.0">
+  <img src="https://img.shields.io/badge/testes-30%20passando-2ea44f" alt="30 testes passando">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-orange" alt="Licença MIT"></a>
   <img src="https://img.shields.io/badge/para-Claude%20Code-d97757" alt="Para Claude Code">
   <img src="https://img.shields.io/badge/testado%20no-Windows%2011-0078d4" alt="Testado no Windows 11">
@@ -35,14 +35,14 @@ Um painel lateral para o [Claude Code](https://code.claude.com) com dois trabalh
 
 A lista **Conversas**, na aba **Sessões**, mostra toda conversa entre sessões que têm o mod, inclusive aquelas de que esta sessão não participa. A mais recente vem primeiro, e um `●` marca o que chegou desde a última vez que você olhou.
 
-- **Ver** abre a conversa: quem disse o quê, quando, e o que não foi entregue. Mensagens longas se abrem com **Ver tudo**.
+- **Ver** abre a conversa: quem disse o quê, quando, e o que não foi entregue. Mensagens longas se abrem com **Ver tudo**. Uma mensagem que chega enquanto você lê espera no botão **Mostrar novas**, para o texto não sair do lugar.
 - **Escrever** manda uma mensagem sua para qualquer um dos lados, ou para qualquer sessão pelo botão **Conversar** na linha dela. Ela sai como mensagem desta sessão e obedece à sala.
 - **Apagar histórico** apaga as conversas guardadas, depois de perguntar uma vez.
 - No terminal, `/sessoes conversas Nome` imprime a mesma coisa.
 
 Cada sessão guarda suas últimas 40 mensagens, com até 1.500 caracteres cada. Sessões paradas há 7 dias saem do histórico.
 
-Cada sessão também tem um robô próprio, escolhido pelo código dela, para você reconhecê-la de relance. O formato do robô de uma sessão não quer dizer nada: só o do agente segue a função.
+Cada sessão também tem um robô próprio, escolhido pela própria sessão, então continua o mesmo quando ela reinicia, para você reconhecê-la de relance. O formato do robô de uma sessão não quer dizer nada: só o do agente segue a função.
 
 <p align="center"><sub>A imagem é o painel do próprio mod com conversas inventadas, desenhado fora do app. No Claude Code, cores e espaços seguem o seu tema.</sub></p>
 
@@ -50,13 +50,13 @@ Cada sessão também tem um robô próprio, escolhido pelo código dela, para vo
 
 <p align="center"><img src="docs/images/room.png" alt="Três sessões dentro de uma sala tracejada conversam entre si, e uma quarta, fora dela, é recusada" width="860"></p>
 
-A aba **Sessões** lista as sessões do Claude Code na sua máquina que esta sessão consegue alcançar, cada uma com um botão **Adicionar** ou **Remover**.
+A aba **Sessões** lista as sessões do Claude Code na sua máquina que esta sessão consegue alcançar, em dois grupos: **Sala**, no topo, e **Fora da sala**. **Pôr na sala** move a sessão para o cartão da sala, e **Tirar da sala** a devolve.
 
 - **Sala desligada** (o padrão): nada muda. Toda sessão pode mandar mensagem para qualquer outra, como o Claude Code permite.
 - **Sala ligada**: uma sessão só pode mandar mensagem para outra que também esteja na sala. Uma mensagem para qualquer outra é recusada, e o modelo que tentou recebe o motivo.
 - Uma mensagem recusada aparece em **Conversas** como não entregue.
 
-A sala é guardada uma vez e vale para todas as sessões que carregaram o mod.
+A sala é guardada uma vez e vale para todas as sessões que carregaram o mod. Cada sessão aparece com o título que tem no Claude Code: ao renomeá-la, o painel acompanha em segundos, inclusive nas conversas antigas. Uma sessão com o mod continua na sala quando reinicia.
 
 ## A equipe
 
@@ -189,8 +189,8 @@ Não faz nenhuma requisição de rede e não tem telemetria. Lê a lista de sess
 - **O esforço foi verificado em testes, ainda não numa execução ao vivo longa.** A versão exata do modelo foi confirmada pelo registro da conversa de um agente. O caminho do esforço é coberto pela suíte e pelo plano de reserva que avisa quando ele não foi aplicado.
 - **A lista de modelos é uma tabela fixa** em `hooks/avatar.ts` (`CATALOG`). Quando sair um modelo novo, acrescente-o ali.
 - **Uma conversa só aparece se um dos lados tiver o mod.** Duas sessões sem ele, ou ainda numa versão antiga, não deixam rastro. Quando só quem recebe tem o mod, o nome mostrado é o que a mensagem declara.
-- **O painel novo foi conferido por testes e em imagem, ainda não na mão no app desktop.** Os comandos foram executados no próprio Claude Code.
-- **A sala bloqueia o que uma sessão envia.** Quem recebe não consegue identificar o remetente, então uma sessão sem o mod não é obrigada a respeitar a sala.
+- **A posição da rolagem não foi conferida na mão no app desktop.** O kit de testes não executa a chamada de rolagem de um mod. O resto do painel é coberto por testes e imagens.
+- **A sala bloqueia o que uma sessão envia.** Quem recebe não consegue identificar o remetente, então uma sessão sem o mod não é obrigada a respeitar a sala. Com a sala ligada, um endereço do app desktop (`local_…`) que o mod não consiga ligar a uma sessão é recusado: abra essa sessão uma vez com esta versão para ela ser reconhecida. Uma mensagem enviada por outra ferramenta, como as ferramentas de sessão do próprio app, pode não passar pela sala.
 - **Remover um agente o tira da árvore.** Não interrompe um que esteja trabalhando. Ele termina sozinho.
 - **Um agente gasta tokens** a cada vez que recebe algo. Um agente parado não gasta nada.
 - **Os agentes são subagentes da sessão que os criou.** Não são sessões novas do app desktop.
@@ -202,12 +202,13 @@ session-room/
 ├── .claude-plugin/        plugin.json e marketplace.json
 ├── hooks/
 │   ├── register.tsx       os ganchos e o painel
+│   ├── people.ts          quem é cada sessão, mesmo após reiniciar ou mudar de nome
 │   ├── talks.ts           conversas entre sessões
 │   ├── team.ts            hierarquia, regras, prompts
 │   ├── avatar.ts          funções, catálogo de modelos, rostos
 │   └── sprites.ts         os robôs em pixel art, desenhados em SVG
 ├── types/index.d.ts       o contrato de estado do plugin
-├── tests/                 a suíte de QA (23 testes)
+├── tests/                 a suíte de QA (30 testes)
 └── docs/images/           as imagens deste README
 ```
 

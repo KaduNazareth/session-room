@@ -7,7 +7,9 @@ import { CATALOG, DEFAULT_MODEL, EFFORTS, MAKERS, ROLES, avatarOf, familyOf, mod
 import type { Maker } from './avatar'
 import { BIG, SMALL, robotSvg, sessionSvg, sessionTint, sizeOf } from './sprites'
 import type { RobotState } from './sprites'
-import { TALK_CAP, TALK_PREFIX, clip, mergeLines, openEnvelope, readLines, staleKeys, threadKey, threadsOf } from './talks'
+import { WHO_DAYS, WHO_PREFIX, aliases, atHost, current as currentOf, nextWho, readWho, whoOf } from './people'
+import type { Who } from './people'
+import { TALK_CAP, TALK_PREFIX, clip, addressOf, mergeLines, openEnvelope, readLines, staleKeys, threadKey, threadsOf } from './talks'
 import type { Thread } from './talks'
 import { MAIN, allowedTargets, buildOrder, buildPrompt, canTalk, descendants, findNode, flatten, removeSubtree, rosterText, treeText, uniqueName } from './team'
 
@@ -20,12 +22,14 @@ const CHAT_CAP = 60
 const THREADS_SHOWN = 8
 const LINES_SHOWN = 12
 const PREVIEW_CHARS = 80
-const LINE_CHARS = 320
 const CHAT_SHOWN = 6
 const REPORTS_SHOWN = 3
 const REPORT_CHARS = 200
 const CHAT_CHARS = 90
+const LINE_CHARS = 320
 const POLL_MS = 4000
+/** The list of sessions, with their names, is asked for again every this many polls. */
+const LIST_EVERY = 3
 
 /** Shared by every session that has the mod: it is the plugin's one JSON file. */
 type Cfg = { restrict: boolean; members: Record<string, string> }
@@ -56,9 +60,11 @@ let order = ''
 let seen: { surface: string; robots: boolean } = { surface: '', robots: false }
 // Whether the new-agent form is open.
 let creating = false
-// The conversation open in the Sessões tab, how many of its lines show, and which long ones are unfolded.
+// The conversation open in the Sessões tab, how many of its lines show, and the time of the last one shown: a message
+// that arrives while the person reads waits behind a button, or it would push what they are reading out of place.
 let opened: { a: SessionRef; b: SessionRef } | null = null
 let shownLines = LINES_SHOWN
+let shownUntil = 0
 const unfolded = new Set<string>()
 let reply = ''
 let replyTo = ''
@@ -83,7 +89,27 @@ async function openPane($: EngineInterface): Promise<void> {
   }
 }
 
-const bump = ($: EngineInterface): Promise<void> => setView($, was => ({ ...was, tick: was.tick + 1 }))
+/** What the pane shows that can change outside this session: the poll draws again only when this does. */
+async function signatureOf($: EngineInterface): Promise<string> {
+  const agents = (await $.agent.list()).map(agent => [agent.id, String(agent.status)])
+  const talks = await getTalks($)
+
+  return JSON.stringify([await $.store.get(CFG_KEY), talks.length, talks.at(-1)?.at, (await getWhos($)).map(who => [who.refs.at(-1), who.name]).sort(), await $.store.get(await teamKey($)), agents])
+}
+
+/** Marks what is there now as drawn, or the poll would draw it a second time seconds after a click. */
+async function noteDrawn($: EngineInterface): Promise<void> {
+  try {
+    lastSignature = await signatureOf($)
+  } catch {
+    // The poll draws it again.
+  }
+}
+
+async function bump($: EngineInterface): Promise<void> {
+  await noteDrawn($)
+  await setView($, was => ({ ...was, tick: was.tick + 1 }))
+}
 
 async function getCfg($: EngineInterface): Promise<Cfg> {
   const raw = await $.store.get(CFG_KEY)
@@ -93,11 +119,37 @@ async function getCfg($: EngineInterface): Promise<Cfg> {
   return { restrict: cfg.restrict === true, members }
 }
 
-/** Every session's messages, as one history. */
+async function getWhos($: EngineInterface): Promise<Who[]> {
+  const keys = (await $.store.keys()).filter(key => key.startsWith(WHO_PREFIX))
+  const found = await Promise.all(keys.map(async key => readWho(await $.store.get(key))))
+
+  return found.filter((who): who is Who => who !== null).sort((x, y) => y.at - x.at)
+}
+
+/** Says who this session is, for the others to recognise it after a restart or a new name. */
+async function publish($: EngineInterface, self: SessionRef): Promise<void> {
+  try {
+    const sid = await $.session.id()
+    const key = `${WHO_PREFIX}${sid}`
+    const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID').catch(() => undefined)
+    const next = nextWho(readWho(await $.store.get(key)), { sid, ref: self.ref, name: self.name, host: host ?? '', at: await $.clock.now() })
+
+    if (next !== null) await $.store.set(key, next)
+  } catch {
+    // The next refresh tries again.
+  }
+}
+
+/** Every session awake now, this one included. */
+const live = (): SessionRef[] => (cache.self === null ? cache.peers : [cache.self, ...cache.peers])
+
+/** Every session's messages, as one history, under the names the sessions have now. */
 async function getTalks($: EngineInterface): Promise<TalkLine[]> {
   const keys = (await $.store.keys()).filter(key => key.startsWith(TALK_PREFIX))
+  const whos = await getWhos($)
+  const lists = await Promise.all(keys.map(async key => readLines(await $.store.get(key))))
 
-  return mergeLines(await Promise.all(keys.map(async key => readLines(await $.store.get(key)))))
+  return mergeLines(lists.map(lines => lines.map(line => ({ ...line, from: currentOf(whos, live(), line.from), to: currentOf(whos, live(), line.to) }))))
 }
 
 // Two sends of one session may end together, and each write is a read, a change and a write: one at a time.
@@ -128,7 +180,11 @@ async function pruneTalks($: EngineInterface): Promise<void> {
     const keys = (await $.store.keys()).filter(key => key.startsWith(TALK_PREFIX))
     const kept = await Promise.all(keys.map(async key => ({ key, lines: readLines(await $.store.get(key)) })))
 
-    for (const key of staleKeys(kept, await $.clock.now())) await $.store.delete(key)
+    const now = await $.clock.now()
+
+    for (const key of staleKeys(kept, now)) await $.store.delete(key)
+    // An awake session writes its record again every day, so an old one belongs to a session long closed.
+    for (const who of await getWhos($)) if (now - who.at > WHO_DAYS * 86_400_000) await $.store.delete(`${WHO_PREFIX}${who.sid}`)
   } catch {
     // Next session's start tries again.
   }
@@ -141,6 +197,9 @@ async function clearTalks($: EngineInterface): Promise<void> {
   opened = null
   await bump($)
 }
+
+// Names that addresses gave themselves in the messages they sent here: a label for the history, never a pass to the room.
+const heard = new Map<string, string>()
 
 const me = (): SessionRef => cache.self ?? { ref: '', name: 'Esta sessão' }
 
@@ -189,7 +248,7 @@ function parseAgents(text: string): { self: SessionRef | null; peers: Peer[] } {
     const found = /^\s{2,}(.+) \[([0-9a-f]{6})\]\s+·\s+(.*)$/.exec(line)
 
     if (found !== null) {
-      peers.push({ name: (found[1] ?? '').trim(), ref: found[2] ?? '', info: found[3] ?? '' })
+      peers.push({ name: (found[1] ?? '').trim(), ref: found[2] ?? '', info: (found[3] ?? '').split('  ·  ').slice(0, 2).join('  ·  ') })
     }
   }
 
@@ -202,11 +261,18 @@ async function refresh($: EngineInterface): Promise<void> {
     const found = parseAgents(answer.text ?? '')
     const error = found.self === null ? 'Não reconheci a resposta do ListAgents.' : ''
 
-    await setView($, was => ({ ...was, self: found.self, peers: found.peers, error, tick: was.tick + 1 }))
+    if (found.self !== null) await publish($, found.self)
+
+    // Drawing again replaces every element of the pane, so it is done only when something changed.
+    if (JSON.stringify([found.self, found.peers, error]) !== JSON.stringify([cache.self, cache.peers, cache.error])) {
+      await setView($, was => ({ ...was, self: found.self, peers: found.peers, error, tick: was.tick + 1 }))
+    }
   } catch (fault) {
     const reason = fault instanceof Error ? fault.message : String(fault)
 
-    await setView($, was => ({ ...was, error: `Não consegui listar as sessões: ${reason}`, tick: was.tick + 1 }))
+    const error = `Não consegui listar as sessões: ${reason}`
+
+    if (error !== cache.error) await setView($, was => ({ ...was, error, tick: was.tick + 1 }))
   }
 }
 
@@ -224,18 +290,41 @@ function findPeers(peers: Peer[], to: string): Peer[] {
   return peers.filter(peer => peer.name.toLowerCase() === name)
 }
 
-async function toggleMember($: EngineInterface, ref: string, name: string): Promise<void> {
+/** Whether a session is in the room, under any code it has had. */
+const inRoom = (cfg: Cfg, whos: Who[], ref: string): boolean => aliases(whos, ref).some(one => cfg.members[one] !== undefined)
+
+/** Who is in the room, each once, under its current code and name. */
+function membersOf(cfg: Cfg, whos: Who[]): SessionRef[] {
+  const found = new Map<string, SessionRef>()
+
+  for (const [ref, name] of Object.entries(cfg.members)) {
+    const one = currentOf(whos, live(), { ref, name })
+
+    found.set(one.ref, one)
+  }
+
+  return [...found.values()]
+}
+
+async function setMember($: EngineInterface, one: SessionRef, isMember: boolean): Promise<void> {
   const cfg = await getCfg($)
   const members = { ...cfg.members }
 
-  if (members[ref] === undefined) {
-    members[ref] = name
-  } else {
-    delete members[ref]
-  }
+  for (const ref of aliases(await getWhos($), one.ref)) delete members[ref]
+
+  if (isMember) members[one.ref] = one.name
 
   await $.store.set(CFG_KEY, { ...cfg, members })
   await bump($)
+}
+
+/** Moves the pane; a surface that cannot scroll it stays where it is. */
+async function scrollPane($: EngineInterface, to: 'start' | { key: string }, block: 'start' | 'center' = 'start'): Promise<void> {
+  try {
+    await $.ui.scroll({ in: PANE, to, block })
+  } catch {
+    // Nothing to move.
+  }
 }
 
 async function setRestrict($: EngineInterface, restrict: boolean): Promise<void> {
@@ -243,8 +332,8 @@ async function setRestrict($: EngineInterface, restrict: boolean): Promise<void>
   await bump($)
 }
 
-function summary(cfg: Cfg): string {
-  const names = Object.entries(cfg.members).map(([ref, name]) => `${name} [${ref}]`)
+function summary(cfg: Cfg, whos: Who[]): string {
+  const names = membersOf(cfg, whos).map(one => `${one.name} [${one.ref}]`)
   const state = cfg.restrict ? 'ligada, só conversa quem está na sala' : 'desligada, todas conversam livremente'
 
   return `Sala ${state}. Na sala (${names.length}): ${names.length === 0 ? 'ninguém' : names.join(', ')}.`
@@ -491,22 +580,36 @@ async function guardSend(
   // The room is about the person's sessions. ListAgents may also list the team's agents by name: leave them out.
   const teamNames = (await getTeam($)).nodes
   const sessionsOnly = (peers: Peer[]): Peer[] => peers.filter(peer => findNode(teamNames, peer.name) === undefined)
-  let hits = sessionsOnly(findPeers(cache.peers, e.to))
+  let whos = await getWhos($)
+  // In the desktop app a session writes to another by its local_ address, awake or not.
+  const isHost = /^local_/.test(e.to.trim())
+  const find = (): Peer[] => (isHost ? [atHost(whos, cache.peers, e.to.trim())].filter(peer => peer !== undefined) : sessionsOnly(findPeers(cache.peers, e.to)))
+  let hits = find()
 
   if (hits.length === 0 && cfg.restrict) {
     await refresh($)
-    hits = sessionsOnly(findPeers(cache.peers, e.to))
+    whos = await getWhos($)
+    hits = find()
   }
 
   if (hits.length === 0) {
     // Not a session of the person's: a subagent, a teammate, or an address the mod cannot read.
-    if (cfg.restrict && /^(uds|bridge):/.test(e.to)) {
+    if (cfg.restrict && (isHost || /^(uds|bridge):/.test(e.to))) {
       await record($, { at: await $.clock.now(), from: me(), to: { ref: '', name: e.to }, text: e.text, state: 'blocked' })
 
-      return { isDelivered: false, reason: 'Sala de sessões ligada: não consigo confirmar quem é esse endereço. Peça ao usuário para ajustar o painel Sessões.' } as const
+      return { isDelivered: false, reason: 'Sala de sessões ligada: não consigo confirmar quem é esse endereço. Se for uma sessão da sala, use o nome dela como aparece no ListAgents, ou peça ao usuário para reabri-la.' } as const
     }
 
-    return next(e)
+    const sent = await next(e)
+
+    if (isHost) {
+      const name = heard.get(e.to.trim())
+      const known = name === undefined ? [] : findPeers(cache.peers, name)
+
+      await record($, { at: await $.clock.now(), from: me(), to: { ref: known.length === 1 ? (known[0] as Peer).ref : '', name: name ?? 'Outra sessão' }, text: e.text, state: sent.isDelivered ? 'sent' : 'blocked' })
+    }
+
+    return sent
   }
 
   const who = hits.map(peer => peer.name).join(', ')
@@ -516,7 +619,7 @@ async function guardSend(
 
   if (cfg.restrict) {
     const self = cache.self
-    const isIn = (ref: string): boolean => cfg.members[ref] !== undefined
+    const isIn = (ref: string): boolean => inRoom(cfg, whos, ref)
 
     if (self === null || !isIn(self.ref) || !hits.every(peer => isIn(peer.ref))) {
       await record($, { ...line, from: me(), state: 'blocked' })
@@ -539,10 +642,14 @@ async function guardSend(
 async function noteReceived($: EngineInterface, raw: string): Promise<void> {
   try {
     const { name, text } = openEnvelope(raw)
+    const address = addressOf(raw)
+
+    if (name !== null && address !== null) heard.set(address, name)
 
     if (name !== null && findPeers(cache.peers, name).length === 0) await refresh($)
 
-    const hits = name === null ? [] : findPeers(cache.peers, name)
+    const known = address === null ? undefined : atHost(await getWhos($), cache.peers, address)
+    const hits = known !== undefined ? [known] : name === null ? [] : findPeers(cache.peers, name)
     const from = { ref: hits.length === 1 ? (hits[0] as Peer).ref : '', name: name ?? 'Outra sessão' }
 
     await record($, { at: await $.clock.now(), from, to: me(), text, state: 'received' })
@@ -585,15 +692,14 @@ export const register: Register = on => {
     loadedAt = await $.clock.now()
     await pruneTalks($)
     await refresh($)
-    $.clock.every(POLL_MS, async () => {
-      const agents = (await $.agent.list()).map(agent => [agent.id, String(agent.status)])
-      const talks = await getTalks($)
-      const signature = JSON.stringify([await $.store.get(CFG_KEY), talks.length, talks.at(-1)?.at, await $.store.get(await teamKey($)), agents])
+    await noteDrawn($)
+    let polls = 0
 
-      if (signature !== lastSignature) {
-        lastSignature = signature
-        await bump($)
-      }
+    $.clock.every(POLL_MS, async () => {
+      polls += 1
+      if (polls % LIST_EVERY === 0) await refresh($)
+
+      if ((await signatureOf($)) !== lastSignature) await bump($)
     })
 
     return next(e)
@@ -658,24 +764,15 @@ export const register: Register = on => {
       }
 
       const one = hit[0] as SessionRef
-      const cfg = await getCfg($)
-      const members = { ...cfg.members }
 
-      if (word === 'add') {
-        members[one.ref] = one.name
-      } else {
-        delete members[one.ref]
-      }
-
-      await $.store.set(CFG_KEY, { ...cfg, members })
-      await bump($)
+      await setMember($, one, word === 'add')
     } else {
       tab = 'sessions'
       await openPane($)
       await refresh($)
     }
 
-    return { text: summary(await getCfg($)) }
+    return { text: summary(await getCfg($), await getWhos($)) }
   })
 
   on('command.run', { command: 'equipe' }, async ($, e) => {
@@ -827,9 +924,10 @@ export const register: Register = on => {
     seen = { surface: e.surface, robots: Svg !== undefined }
     const current = await read($, view)
     const cfg = await getCfg($)
+    const whos = await getWhos($)
     const team = await getTeam($)
     const agents = await $.agent.list()
-    const isIn = (ref: string): boolean => cfg.members[ref] !== undefined
+    const isIn = (ref: string): boolean => inRoom(cfg, whos, ref)
     const statusOf = (id: string): string => {
       const status = String(agents.find(agent => agent.id === id)?.status ?? 'gone')
 
@@ -858,13 +956,14 @@ export const register: Register = on => {
       ) : (
         <Svg source={robotSvg(model, role, state, scale, scale === SMALL)} alt={`Robô ${roleOf(role).label}, ${modelLabel(model)}`} {...sizeOf(scale, scale === SMALL)} />
       )
-    // A session's robot comes from its code, so it looks the same in every pane.
+    // A session's robot comes from its own id where it published one, else from its code, so it looks the same in every pane.
     const peerOf = (one: SessionRef): Peer | undefined => current.peers.find(peer => (one.ref === '' ? peer.name === one.name : peer.ref === one.ref))
     const isSelf = (one: SessionRef): boolean => current.self !== null && one.ref === current.self.ref
     const activity = (one: SessionRef): string => peerOf(one)?.info.split('  ·  ')[1]?.trim() ?? ''
     const sessionState = (one: SessionRef): RobotState => (isSelf(one) ? 'idle' : peerOf(one) === undefined ? 'gone' : /busy|running|working/.test(activity(one)) ? 'running' : 'idle')
+    const seedOf = (one: SessionRef): string => whoOf(whos, one.ref)?.sid ?? (one.ref === '' ? one.name : one.ref)
     const portrait = (one: SessionRef, scale: number) => {
-      const code = one.ref === '' ? one.name : one.ref
+      const code = seedOf(one)
 
       return Svg === undefined ? (
         <Text backgroundColor={sessionTint(code)} color="#ffffff" weight="bold">
@@ -879,19 +978,22 @@ export const register: Register = on => {
       draft = { ...draft, name: '', task: '' }
       await bump($)
     }
-    const openTalk = (a: SessionRef, b: SessionRef): Promise<void> => {
+    const openTalk = async (a: SessionRef, b: SessionRef): Promise<void> => {
+      const key = threadKey(a, b)
+
       opened = { a, b }
-      shownLines = LINES_SHOWN
       unfolded.clear()
+      shownLines = LINES_SHOWN
+      shownUntil = threadsOf(await getTalks($)).find(thread => thread.key === key)?.lines.at(-1)?.at ?? 0
       reply = ''
       replyTo = ''
       talkNote = ''
-
-      return bump($)
+      await bump($)
+      await scrollPane($, 'start')
     }
     const sessionRow = (one: SessionRef) => {
       const doing = activity(one)
-      const label = isSelf(one) ? 'esta sessão' : doing === 'idle' ? 'livre' : /busy|running|working/.test(doing) ? 'trabalhando' : doing
+      const label = isSelf(one) ? 'esta sessão' : peerOf(one) === undefined ? 'fechada' : doing === 'idle' ? 'livre' : /busy|running|working/.test(doing) ? 'trabalhando' : doing
       const self = current.self
 
       return (
@@ -900,15 +1002,16 @@ export const register: Register = on => {
           <Box flexDirection="column" flexGrow={1}>
             <Text weight="semibold">{one.name}</Text>
             <Text dimColor>
-              [{one.ref}] · {label === '' ? 'ao alcance' : label} · {isIn(one.ref) ? '● na sala' : '○ fora da sala'}
+              [{one.ref}] · {label === '' ? 'ao alcance' : label}
             </Text>
           </Box>
           <Box gap="xs">
-            {!isSelf(one) && self !== null && <Button key={`talk-${one.ref}`} label="Conversar" onPress={() => openTalk(self, { ref: one.ref, name: one.name })} />}
+            {!isSelf(one) && self !== null && peerOf(one) !== undefined && <Button key={`talk-${one.ref}`} label="Conversar" onPress={() => openTalk(self, { ref: one.ref, name: one.name })} />}
             <Button
               key={`toggle-${one.ref}`}
-              label={isIn(one.ref) ? 'Remover' : 'Adicionar'}
-              onPress={() => toggleMember($, one.ref, one.name)}
+              label={isIn(one.ref) ? 'Tirar da sala' : 'Pôr na sala'}
+              variant={isIn(one.ref) ? 'secondary' : 'primary'}
+              onPress={() => setMember($, one, !isIn(one.ref))}
             />
           </Box>
         </Box>
@@ -930,14 +1033,23 @@ export const register: Register = on => {
     )
 
     if (tab === 'sessions' && opened !== null) {
-      const { a, b } = opened
+      const a = currentOf(whos, live(), opened.a)
+      const b = currentOf(whos, live(), opened.b)
       const key = threadKey(a, b)
-      const lines = threadsOf(await getTalks($)).find(thread => thread.key === key)?.lines ?? []
+      const all = threadsOf(await getTalks($)).find(thread => thread.key === key)?.lines ?? []
+      const lines = all.filter(line => line.at <= shownUntil)
+      const waiting = all.length - lines.length
+      const showNew = async (): Promise<void> => {
+        shownUntil = all.at(-1)?.at ?? shownUntil
+        await bump($)
+        await scrollPane($, 'start')
+      }
       const targets = [a, b].filter(one => !isSelf(one)).map(peerOf).filter((peer): peer is Peer => peer !== undefined)
       const target = targets.find(peer => peer.ref === replyTo) ?? targets[0]
       const send = async (): Promise<void> => {
         talkNote = await sendReply($, target, reply)
         if (talkNote.startsWith('Mensagem entregue')) reply = ''
+        shownUntil = threadsOf(await getTalks($)).find(thread => thread.key === key)?.lines.at(-1)?.at ?? shownUntil
         await bump($)
       }
 
@@ -947,7 +1059,10 @@ export const register: Register = on => {
         <Box flexDirection="column" gap={1}>
           {tabs}
           <Box gap="xs" alignItems="center" flexWrap="wrap">
-            <Button key="talk-back" label="Voltar" hotkey="v" onPress={() => { opened = null; return bump($) }} />
+            <Button key="talk-back" label="Voltar" hotkey="v" onPress={async () => { opened = null; await bump($); await scrollPane($, { key: `open-${key}` }, 'center') }} />
+            <Button key="talk-new" label={waiting === 0 ? 'Em dia' : waiting === 1 ? 'Mostrar 1 nova' : `Mostrar ${waiting} novas`} variant={waiting === 0 ? 'secondary' : 'primary'} dimColor={waiting === 0} onPress={showNew} />
+          </Box>
+          <Box gap="xs" alignItems="center">
             {portrait(a, SMALL)}
             <Text weight="semibold">{a.name} ⇄ {b.name}</Text>
             {portrait(b, SMALL)}
@@ -985,43 +1100,51 @@ export const register: Register = on => {
             lines.length === 0 ? 'Mensagens' : `Mensagens (${lines.length}), a mais recente primeiro`,
             <Box flexDirection="column" gap={1}>
               {lines.length === 0 && <Text dimColor>Nenhuma mensagem entre elas ainda.</Text>}
-              {lines.slice(-shownLines).reverse().map(line => {
+              {lines.slice(-shownLines).reverse().map((line, index) => {
                 const id = `${line.at}-${line.from.name}-${line.text.length}`
                 const isLong = line.text.length > LINE_CHARS
                 const isWhole = !isLong || unfolded.has(id)
+                // Pressing "Mostrar mais antigas" lands here, where the older ones begin.
+                const isSeam = index > 0 && index === shownLines - LINES_SHOWN
 
                 return (
                   <Box key={`line-${id}`} gap="xs" alignItems="flex-start">
                     {portrait(line.from, SMALL)}
                     <Box flexDirection="column" flexGrow={1} flexShrink={1}>
                       <Text>
-                        <Text weight="semibold" color={sessionTint(line.from.ref === '' ? line.from.name : line.from.ref)}>{line.from.name}</Text>
+                        <Text weight="semibold" color={sessionTint(seedOf(line.from))}>{line.from.name}</Text>
                         <Text dimColor> {clock(line.at)}{line.state === 'blocked' ? ' · ✗ não entregue' : ''}</Text>
                       </Text>
-                      <Text dimColor={line.state === 'blocked'}>
-                        {isWhole ? line.text : `${line.text.slice(0, LINE_CHARS)}…`}
-                        {isWhole && line.isCut ? ' […]' : ''}
-                      </Text>
+                      {isSeam && (
+                        <Box>
+                          <Button key="talk-top" label="Voltar ao topo" onPress={() => scrollPane($, 'start')} />
+                        </Box>
+                      )}
                       {isLong && (
                         <Box>
                           <Button
                             key={`fold-${id}`}
                             label={isWhole ? 'Ver menos' : 'Ver tudo'}
-                            onPress={() => {
+                            onPress={async () => {
                               if (!unfolded.delete(id)) unfolded.add(id)
 
-                              return bump($)
+                              await bump($)
+                              await scrollPane($, { key: `fold-${id}` })
                             }}
                           />
                         </Box>
                       )}
+                      <Text dimColor={line.state === 'blocked'}>
+                        {isWhole ? line.text : `${line.text.slice(0, LINE_CHARS)}…`}
+                        {isWhole && line.isCut ? ' […]' : ''}
+                      </Text>
                     </Box>
                   </Box>
                 )
               })}
               {lines.length > shownLines && (
                 <Box>
-                  <Button key="older" label={`Mostrar mais antigas (${lines.length - shownLines})`} onPress={() => { shownLines += LINES_SHOWN; return bump($) }} />
+                  <Button key="older" label={`Mostrar mais antigas (${lines.length - shownLines})`} onPress={async () => { shownLines += LINES_SHOWN; await bump($); await scrollPane($, { key: 'talk-top' }) }} />
                 </Box>
               )}
             </Box>,
@@ -1032,18 +1155,31 @@ export const register: Register = on => {
 
     if (tab === 'sessions') {
       const threads = threadsOf(await getTalks($))
+      const members = membersOf(cfg, whos)
+      const outside = live().filter(one => !isIn(one.ref))
+      const isSelfOut = current.self !== null && !isIn(current.self.ref)
 
       return (
         <Box flexDirection="column" gap={1}>
           {tabs}
           {section(
-            'Sala',
+            `Sala (${members.length})`,
             <Box flexDirection="column" gap="xs">
               <Text>{cfg.restrict ? '● Ligada: só conversa quem está na sala.' : '○ Desligada: todas conversam livremente.'}</Text>
               <Box gap="xs">
                 <Button key="restrict" label={cfg.restrict ? 'Desligar sala' : 'Ligar sala'} hotkey="s" onPress={() => setRestrict($, !cfg.restrict)} />
                 <Button key="refresh" label="Atualizar" hotkey="r" onPress={() => refresh($)} />
               </Box>
+              {members.length === 0 && <Text dimColor>Ninguém na sala. Use "Pôr na sala" em quem deve conversar.</Text>}
+              {members.map(sessionRow)}
+              {cfg.restrict && isSelfOut && members.length > 0 && <Text dimColor>Esta sessão está fora da sala, então não pode escrever para outras.</Text>}
+            </Box>,
+          )}
+          {section(
+            `Fora da sala (${outside.length})`,
+            <Box flexDirection="column" gap="xs">
+              {outside.length === 0 && <Text dimColor>{current.self === null ? 'Ainda não listei as sessões.' : 'Todas as sessões abertas estão na sala.'}</Text>}
+              {outside.map(sessionRow)}
               {current.error !== '' && <Text dimColor>{current.error}</Text>}
             </Box>,
           )}
@@ -1092,17 +1228,6 @@ export const register: Register = on => {
                   {isClearing && <Button key="keep-talks" label="Cancelar" onPress={() => { isClearing = false; return bump($) }} />}
                 </Box>
               )}
-            </Box>,
-          )}
-          {section(
-            'Esta sessão',
-            current.self === null ? <Text dimColor>Ainda não identificada.</Text> : sessionRow(current.self),
-          )}
-          {section(
-            `Outras sessões (${current.peers.length})`,
-            <Box flexDirection="column" gap="xs">
-              {current.peers.length === 0 && <Text dimColor>Nenhuma outra sessão alcançável.</Text>}
-              {current.peers.map(sessionRow)}
             </Box>,
           )}
         </Box>
